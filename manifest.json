@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "TabMinder — O Cemitério de Abas",
+  "description": "Arquive abas, recupere links e decida o destino das leituras esquecidas.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "permissions": ["tabs", "alarms", "notifications"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_title": "Abrir o TabMinder"},
+  "icons": {"16": "assets/icon16.png", "48": "assets/icon48.png", "128": "assets/icon128.png"}
+}
