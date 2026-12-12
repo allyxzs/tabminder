@@ -1,7 +1,11 @@
 import {all, edit, renew} from './db.js';
+import {makeBackup, matchesQuery, mergeRecord, validateBackup} from './util.js';
 
 const byId = id => document.getElementById(id);
 const list = byId('list'), tools = byId('tools'), status = byId('status');
+// Fora da extensão (GitHub Pages, arquivo aberto direto) não existe chrome.tabs:
+// a página vira uma demonstração jogável com dados fictícios, em vez de quebrar.
+const demo = !globalThis.chrome?.tabs?.query;
 const sections = {
   abertas: ['Abas desta janela', 'Selecione as abas que deseja guardar e fechar. As fixadas e as que reproduzem áudio ficam de fora.'],
   arquivo: ['Cemitério', 'Busque pelo título ou endereço. Ressuscitar abre o link e o retira do arquivo.'],
@@ -9,6 +13,27 @@ const sections = {
 };
 let section, queue = [], total = 0, finished = 0, generation = 0, busy = false;
 let query = '';
+
+const DAY = 86400000;
+let demoTabs = [
+  {id: 1, windowId: 1, title: 'Como revisar código sem perder a amizade', url: 'https://example.org/revisao-de-codigo'},
+  {id: 2, windowId: 1, title: 'Receita de bolo de cenoura com cobertura', url: 'https://example.org/bolo-de-cenoura'},
+  {id: 3, windowId: 1, title: 'Documentação de IndexedDB', url: 'https://example.org/indexeddb'},
+  {id: 4, windowId: 1, title: 'Aba fixada (fica de fora)', url: 'https://example.org/fixada', pinned: true},
+  {id: 5, windowId: 1, title: 'Vídeo tocando (fica de fora)', url: 'https://example.org/video', audible: true}
+];
+async function seedDemo() {
+  if ((await all()).length) return;
+  const now = Date.now();
+  const samples = [
+    {url: 'https://example.org/guia-de-acessibilidade', title: 'Guia de acessibilidade para a web', saved: now - 9 * DAY, due: now - 2 * DAY, notified: true},
+    {url: 'https://example.org/historia-do-pixel-art', title: 'A história do pixel art', saved: now - 8 * DAY, due: now - DAY, notified: true},
+    {url: 'https://example.org/revisao-de-textos', title: 'Revisão de textos: checklist', saved: now - 10 * DAY, due: now - 3 * DAY, notified: false},
+    {url: 'https://example.org/plantas-de-apartamento', title: 'Plantas que sobrevivem em apartamento', saved: now - 2 * DAY, due: now + 5 * DAY, notified: false},
+    {url: 'https://example.org/teoria-musical', title: 'Teoria musical para iniciantes', saved: now - DAY, due: now + 6 * DAY, notified: false}
+  ];
+  for (const s of samples) await edit(s.url, () => s);
+}
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -35,10 +60,11 @@ async function archiveTabs(selected) {
   let saved = 0, closed = 0;
   for (const snapshot of selected) {
     try {
-      const t = await chrome.tabs.get(snapshot.id);
-      if (!eligible(t) || t.url !== snapshot.url || t.windowId !== snapshot.windowId) continue;
+      const t = demo ? demoTabs.find(x => x.id === snapshot.id) : await chrome.tabs.get(snapshot.id);
+      if (!t || !eligible(t) || t.url !== snapshot.url || t.windowId !== snapshot.windowId) continue;
       await edit(t.url, old => renew({url:t.url, title:t.title || t.url, saved:old?.saved || Date.now()}));
       saved++;
+      if (demo) { demoTabs = demoTabs.filter(x => x.id !== t.id); closed++; continue; }
       const latest = await chrome.tabs.get(t.id);
       if (eligible(latest) && latest.url === t.url && latest.windowId === t.windowId) {
         await chrome.tabs.remove(t.id);
@@ -72,16 +98,38 @@ function openTabs(tabs) {
 }
 async function decide(x, mode) {
   if (mode === 'delete' && !confirm('Apagar este link do cemitério?\n' + x.title)) return false;
-  if (mode === 'open') await chrome.tabs.create({url:x.url});
+  if (mode === 'open' && !demo) await chrome.tabs.create({url:x.url});
   await edit(x.url, old => mode === 'later' ? (old && renew(old)) : null);
+  if (mode === 'open' && demo) status.textContent = 'Demonstração: “' + x.title + '” abriria em uma nova aba e saiu do cemitério.';
   return true;
+}
+function backupTools(rows) {
+  const exp = button('Exportar backup', async () => {
+    const blob = new Blob([JSON.stringify(makeBackup(rows), null, 2)], {type: 'application/json'});
+    const a = el('a'); a.href = URL.createObjectURL(blob); a.download = 'tabminder-backup.json';
+    a.click(); URL.revokeObjectURL(a.href);
+    status.textContent = 'Backup exportado com ' + rows.length + (rows.length === 1 ? ' link.' : ' links.');
+  });
+  const file = el('input'); file.type = 'file'; file.accept = 'application/json,.json'; file.hidden = true;
+  file.setAttribute('aria-label', 'Arquivo de backup do TabMinder');
+  const imp = button('Importar backup', async () => file.click());
+  file.onchange = () => run(async () => {
+    const chosen = file.files[0]; file.value = '';
+    if (!chosen) return;
+    const records = validateBackup(JSON.parse(await chosen.text()));
+    for (const r of records) await edit(r.url, old => mergeRecord(old, r));
+    await render();
+    status.textContent = 'Backup importado: ' + records.length + (records.length === 1 ? ' link.' : ' links.');
+  });
+  tools.append(exp, imp, file);
 }
 function archive(rows) {
   const search = el('input'); search.type = 'search'; search.placeholder = 'Buscar título ou endereço';
   search.setAttribute('aria-label', search.placeholder); search.value = query; tools.append(search);
+  backupTools(rows);
   function draw() {
     list.replaceChildren();
-    const matches = rows.filter(x => (x.title + ' ' + x.url).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+    const matches = rows.filter(x => matchesQuery(x, query));
     for (const x of matches) {
       const row = el('div', undefined, 'row'), info = el('div', undefined, 'entry');
       info.append(el('strong',x.title), el('small',x.url), el('small', x.due <= Date.now() ? 'Aguardando triagem' : 'Revisão em ' + new Date(x.due).toLocaleDateString('pt-BR')));
@@ -128,11 +176,14 @@ async function render() {
   });
   [byId('heading').textContent, byId('hint').textContent] = sections[section];
   tools.replaceChildren(); list.replaceChildren(); status.textContent = '';
-  const rows = section === 'abertas' ? await chrome.tabs.query({currentWindow:true}) : (await all()).sort((a,b) => a.due-b.due);
+  const rows = section === 'abertas'
+    ? (demo ? demoTabs : await chrome.tabs.query({currentWindow:true}))
+    : (await all()).sort((a,b) => a.due-b.due);
   if (token !== generation) return;
   ({abertas:openTabs, arquivo:archive, triagem:round})[section](rows);
 }
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { if (!busy) location.hash = b.dataset.tab; });
 byId('reload').onclick = () => run(render);
 window.addEventListener('hashchange', () => render().catch(err => status.textContent = err.message));
-run(render);
+if (demo) byId('demo').hidden = false;
+run(async () => { if (demo) await seedDemo(); await render(); });

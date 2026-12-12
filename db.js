@@ -1,5 +1,6 @@
 // Cada alteração lê e grava o registro na mesma transação.
-export const WEEK = 7 * 86400000;
+import {WEEK, renew} from './util.js';
+export {WEEK, renew};
 const ready = new Promise((resolve, reject) => {
   const request = indexedDB.open('tabminder', 1);
   request.onupgradeneeded = () => request.result.createObjectStore('links', {keyPath: 'url'});
@@ -30,8 +31,4 @@ export async function edit(url, transform) {
       else if (value !== undefined) store.put(value);
     };
   });
-}
-
-export function renew(record, now = Date.now()) {
-  return {...record, due: now + WEEK, notified: false};
 }
